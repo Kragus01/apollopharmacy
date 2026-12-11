@@ -51,6 +51,26 @@ def scraper_env(*, auth_refreshed: bool = False) -> dict[str, str]:
     return env
 
 
+def ensure_scraper_dependencies() -> None:
+    missing: list[str] = []
+    for module_name, package_name in (("curl_cffi", "curl-cffi"), ("pandas", "pandas")):
+        try:
+            __import__(module_name)
+        except ImportError:
+            missing.append(package_name)
+    if not missing:
+        return
+    print(
+        "Missing Python packages required for scraping/alerts:",
+        ", ".join(missing),
+        flush=True,
+    )
+    print("On Termux, run:", flush=True)
+    print("  pkg install -y clang libcurl openssl", flush=True)
+    print(f"  {sys.executable} -m pip install -U {' '.join(missing)}", flush=True)
+    raise SystemExit(1)
+
+
 def refresh_apollo_auth() -> None:
     """Refresh JWT in-process so main does not depend on a subprocess-only file."""
     print("\nRefreshing Apollo auth token ...", flush=True)
@@ -87,6 +107,7 @@ def main() -> int:
     print("Starting Apollo Pharmacy category extraction...\n", flush=True)
     cleanup()
     run_step("categories.py")
+    ensure_scraper_dependencies()
     refresh_apollo_auth()
     run_step("product_scraper.py", auth_refreshed=True)
     run_step("apollopharmacy_alerts.py")
