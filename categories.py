@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -23,7 +23,9 @@ SITEMAP_URL = "https://www.apollopharmacy.in/sitemap/sitemap-pharmacy-category-a
 OUTPUT_DIR = BASE_DIR / "extracted_content"
 OUTPUT_FILE = OUTPUT_DIR / "categories.json"
 REQUEST_TIMEOUT = 30
-SITEMAP_NAMESPACE = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+_SITEMAP_URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.DOTALL | re.IGNORECASE)
+_SITEMAP_LOC = re.compile(r"<loc\b[^>]*>(.*?)</loc>", re.DOTALL | re.IGNORECASE)
+_SITEMAP_LASTMOD = re.compile(r"<lastmod\b[^>]*>(.*?)</lastmod>", re.DOTALL | re.IGNORECASE)
 SITEMAP_HEADERS = {
     "Accept": "application/xml,text/xml,*/*;q=0.9",
     "Referer": "https://www.apollopharmacy.in/",
@@ -45,13 +47,22 @@ def fetch_sitemap(url: str, *, timeout: int = REQUEST_TIMEOUT) -> bytes:
         raise RuntimeError(f"Sitemap fetch failed: {error.reason}") from error
 
 
+def _sitemap_tag_text(pattern: re.Pattern[str], block: str) -> str:
+    match = pattern.search(block)
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip()
+
+
 def extract_categories(xml_content: bytes) -> list[dict[str, str]]:
-    root = ET.fromstring(xml_content)
+    # Regex parsing avoids xml.etree/pyexpat (often broken on partial Termux upgrades).
+    text = xml_content.decode("utf-8", errors="replace")
     categories: list[dict[str, str]] = []
     seen_urls: set[str] = set()
 
-    for item in root.findall(f"{SITEMAP_NAMESPACE}url"):
-        location = (item.findtext(f"{SITEMAP_NAMESPACE}loc") or "").strip()
+    for block_match in _SITEMAP_URL_BLOCK.finditer(text):
+        block = block_match.group(1)
+        location = _sitemap_tag_text(_SITEMAP_LOC, block)
         if not location or location in seen_urls:
             continue
 
@@ -68,7 +79,7 @@ def extract_categories(xml_content: bytes) -> list[dict[str, str]]:
             "slug": slug,
             "url": location,
         }
-        last_modified = (item.findtext(f"{SITEMAP_NAMESPACE}lastmod") or "").strip()
+        last_modified = _sitemap_tag_text(_SITEMAP_LASTMOD, block)
         if last_modified:
             category["lastmod"] = last_modified
 
