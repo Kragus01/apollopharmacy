@@ -50,6 +50,20 @@ def get_threshold(name: str, custom: dict, default: int) -> int:
     return default
 
 
+def escape_markdown_text(text: str) -> str:
+    escaped = []
+    for char in str(text):
+        if char in "\\_*`[":
+            escaped.append(f"\\{char}")
+        else:
+            escaped.append(char)
+    return "".join(escaped)
+
+
+def escape_markdown_url(url: str) -> str:
+    return str(url).replace("\\", "%5C").replace(")", "%29")
+
+
 def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
     rename_map = {col: HEADER_ALIASES[col] for col in df.columns if col in HEADER_ALIASES}
     if rename_map:
@@ -65,8 +79,8 @@ async def safe_clear_channel() -> None:
 
 
 def format_product_block(product: dict) -> str:
-    name = str(product.get("Product Name", "Unnamed Product")).strip()
-    product_url = str(product.get("Product URL", "")).strip()
+    name = escape_markdown_text(str(product.get("Product Name", "Unnamed Product")).strip())
+    product_url = escape_markdown_url(str(product.get("Product URL", "")).strip())
     if not product_url:
         sku = str(product.get("SKU", "")).strip()
         product_url = f"https://www.apollopharmacy.in/otc/{sku}" if sku else "https://www.apollopharmacy.in/"
@@ -91,7 +105,7 @@ def format_product_block(product: dict) -> str:
         f"MRP: ₹{mrp:,} | Price: ₹{price:,}",
     ]
 
-    brand = str(product.get("Brand", "")).strip()
+    brand = escape_markdown_text(str(product.get("Brand", "")).strip())
     extras = []
     if brand:
         extras.append(f"Brand: {brand}")
@@ -99,6 +113,9 @@ def format_product_block(product: dict) -> str:
         lines.append(" | ".join(extras))
 
     return "\n".join(lines)
+
+
+TELEGRAM_MAX_MESSAGE_CHARS = 4000
 
 
 async def send_batch_alerts(products: list[dict], title: str, batch_size: int = 8) -> None:
@@ -112,8 +129,23 @@ async def send_batch_alerts(products: list[dict], title: str, batch_size: int = 
         product_blocks = [format_product_block(item) for item in batch]
         message = "\n\n".join(product_blocks)
         if title:
-            message = f"{title.strip()}\n{message}"
-        await send_alert(SOURCE, message)
+            message = f"{escape_markdown_text(title.strip())}\n{message}"
+        if len(message) > TELEGRAM_MAX_MESSAGE_CHARS:
+            mid = max(1, len(batch) // 2)
+            await send_batch_alerts(batch[:mid], title, batch_size=mid)
+            await send_batch_alerts(batch[mid:], title, batch_size=max(1, len(batch) - mid))
+            return
+        try:
+            ok = await send_alert(SOURCE, message)
+        except Exception as error:
+            raise RuntimeError(
+                "Telegram send failed. Add the bot as an administrator on the ApolloPharmacy "
+                f"channel (id -1003995595517) and retry. Underlying error: {error}"
+            ) from error
+        if not ok:
+            raise RuntimeError(
+                "Telegram send failed. Add the bot as an administrator on the ApolloPharmacy channel."
+            )
         await asyncio.sleep(1.4)
 
 
