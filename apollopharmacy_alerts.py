@@ -203,9 +203,15 @@ async def send_high_discount_alert() -> None:
         await send_alert(SOURCE, "No products matched discount threshold.")
         return
 
-    dedupe_key = "Product ID" if "Product ID" in df.columns else "SKU"
-    if dedupe_key in df.columns:
-        df = df.drop_duplicates(subset=[dedupe_key])
+    if "Product ID" in df.columns:
+        df = df.drop_duplicates(subset=["Product ID"])
+    if "SKU" in df.columns:
+        df = df.drop_duplicates(subset=["SKU"])
+
+    df["_name_key"] = df["Product Name"].astype(str).str.strip().str.casefold()
+    df = df[df["_name_key"].ne("")]
+    df = df.sort_values("Discount %", ascending=False)
+    df = df.drop_duplicates(subset=["_name_key"], keep="first")
 
     df["_alert_group"] = _alert_group_series(df)
     if exclude_subs:
