@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-import requests
+from curl_cffi import requests
+from curl_cffi.requests.exceptions import ImpersonateError
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -24,6 +25,16 @@ OUTPUT_DIR = BASE_DIR / "extracted_content"
 OUTPUT_FILE = OUTPUT_DIR / "categories.json"
 REQUEST_TIMEOUT = 30
 SITEMAP_NAMESPACE = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+CHROME_IMPERSONATE = ("chrome136", "chrome131", "chrome124", "chrome120")
+
+
+def open_session() -> requests.Session:
+    for impersonate in CHROME_IMPERSONATE:
+        try:
+            return requests.Session(impersonate=impersonate)
+        except ImpersonateError:
+            continue
+    return requests.Session(impersonate="chrome120")
 
 
 def extract_categories(xml_content: bytes) -> list[dict[str, str]]:
@@ -76,11 +87,16 @@ def save_categories(categories: list[dict[str, str]]) -> None:
 
 
 def main() -> int:
-    response = requests.get(
-        SITEMAP_URL,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ApolloCategoryScraper/1.0)"},
-        timeout=REQUEST_TIMEOUT,
-    )
+    headers = {
+        "Accept": "application/xml,text/xml,*/*;q=0.9",
+        "Referer": "https://www.apollopharmacy.in/",
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        ),
+    }
+    with open_session() as session:
+        response = session.get(SITEMAP_URL, headers=headers, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
 
     categories = extract_categories(response.content)
