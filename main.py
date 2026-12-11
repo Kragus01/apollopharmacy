@@ -89,6 +89,7 @@ def main() -> int:
     run_step("categories.py")
     refresh_apollo_auth()
     run_step("product_scraper.py", auth_refreshed=True)
+    run_step("apollopharmacy_alerts.py")
     print("\nApollo Pharmacy extraction completed.", flush=True)
     return 0
 

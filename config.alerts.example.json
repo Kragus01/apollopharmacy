@@ -1,0 +1,31 @@
+{
+  "apollopharmacy_alerts": {
+    "enabled": true,
+    "default_threshold": 70,
+    "exclude_subcategories": [],
+    "custom_thresholds": {
+      "milk": 45,
+      "curd": 50,
+      "paneer": 55,
+      "bread": 60,
+      "egg": 65,
+      "rice": 50,
+      "atta": 50,
+      "oil": 50,
+      "ghee": 45,
+      "dal": 45,
+      "masala": 60,
+      "snack": 75,
+      "chip": 75,
+      "chocolate": 70,
+      "Apple": 40,
+      "Samsung": 40,
+      "SanDisk": 40,
+      "Lenovo": 40,
+      "Dell": 40,
+      "Hp": 40,
+      "Logitech": 40,
+      "Smartphone": 40
+    }
+  }
+}
