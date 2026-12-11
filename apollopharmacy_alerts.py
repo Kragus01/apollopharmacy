@@ -174,9 +174,18 @@ async def send_high_discount_alert() -> None:
     alerts_cfg = config.get("apollopharmacy_alerts", {})
 
     if not alerts_cfg.get("enabled", False):
+        print(
+            "Apollo Telegram alerts skipped: apollopharmacy_alerts.enabled is false or missing in config.json.",
+            flush=True,
+        )
         return
 
     if not os.path.exists(CSV_PATH):
+        print(
+            f"Apollo Telegram alerts skipped: CSV not found at {CSV_PATH}. "
+            "Run product_scraper.py or main.py first.",
+            flush=True,
+        )
         return
 
     minimum_thresh = int(alerts_cfg.get("minimum_threshold", ALERT_DEFAULT_THRESHOLD))
