@@ -19,6 +19,7 @@ from shared_deal_filter import filter_smart_deals_dynamic  # noqa: E402
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 SOURCE = "apollopharmacy"
+ALERT_DEFAULT_THRESHOLD = 70
 CONFIG_PATH = "config.json"
 CSV_PATH = os.path.join("extracted_content", "apollopharmacy_products.csv")
 
@@ -46,8 +47,12 @@ def get_threshold(name: str, custom: dict, default: int) -> int:
     name_lower = str(name).lower()
     for keyword, thresh in custom.items():
         if keyword.lower() in name_lower:
-            return thresh
+            return int(thresh)
     return default
+
+
+def alert_threshold(name: str, custom: dict, default: int, minimum: int) -> int:
+    return max(get_threshold(name, custom, default), minimum)
 
 
 def escape_markdown_text(text: str) -> str:
@@ -174,9 +179,19 @@ async def send_high_discount_alert() -> None:
     if not os.path.exists(CSV_PATH):
         return
 
-    default_thresh = alerts_cfg.get("default_threshold", 70)
-    custom_thresh = alerts_cfg.get("custom_thresholds", {})
+    minimum_thresh = int(alerts_cfg.get("minimum_threshold", ALERT_DEFAULT_THRESHOLD))
+    default_thresh = max(int(alerts_cfg.get("default_threshold", ALERT_DEFAULT_THRESHOLD)), minimum_thresh)
+    raw_custom = alerts_cfg.get("custom_thresholds") or {}
+    custom_thresh = {
+        str(key): int(value)
+        for key, value in raw_custom.items()
+        if str(value).strip() and int(value) >= minimum_thresh
+    }
     exclude_subs = [s.lower() for s in alerts_cfg.get("exclude_subcategories", [])]
+    print(
+        f"Apollo Telegram alerts: minimum {minimum_thresh}% discount, default {default_thresh}%",
+        flush=True,
+    )
 
     df = normalize_columns(pd.read_csv(CSV_PATH, encoding="utf-8"))
     required_columns = ["Product Name", "Discount %", "Price", "MRP"]
@@ -206,19 +221,14 @@ async def send_high_discount_alert() -> None:
     df = df[~df["Product Name"].apply(is_global_product_excluded)]
     after_global_exclusions = len(df)
 
-    df = df[
-        df.apply(
-            lambda row: row["Discount %"]
-            >= get_threshold(row["Product Name"], custom_thresh, default_thresh),
-            axis=1,
-        )
-    ]
+    threshold_for = lambda name: alert_threshold(name, custom_thresh, default_thresh, minimum_thresh)
+    df = df[df.apply(lambda row: row["Discount %"] >= threshold_for(row["Product Name"]), axis=1)]
     threshold_rows = df.to_dict("records")
     print(f"Apollo Pharmacy smart deal check starting: candidates={len(threshold_rows)}")
     smart_rows = filter_smart_deals_dynamic(
         SOURCE,
         threshold_rows,
-        lambda row: get_threshold(row.get("Product Name", ""), custom_thresh, default_thresh),
+        lambda row: threshold_for(row.get("Product Name", "")),
     )
     df = pd.DataFrame(smart_rows)
     after_threshold = len(df)
