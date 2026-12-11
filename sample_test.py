@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import requests
-
 from product_scraper import (
     API_URL,
     EXTRACTED_DIR,
     REQUEST_TIMEOUT,
+    open_apollo_session,
 )
 
 
@@ -79,7 +78,7 @@ def main() -> int:
     }
     EXTRACTED_DIR.mkdir(parents=True, exist_ok=True)
 
-    with requests.Session() as session:
+    with open_apollo_session() as session:
         response = session.post(
             API_URL,
             headers=headers,

@@ -13,7 +13,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import requests
+from curl_cffi import requests
+from curl_cffi.requests.exceptions import ImpersonateError
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -27,9 +28,11 @@ PRODUCT_URL_BASE = "https://www.apollopharmacy.in/otc/"
 PAGE_SIZE = 24
 DISCOUNT_THRESHOLD = 50.0
 REQUEST_TIMEOUT = 40
-REQUEST_GAP_SECONDS = (1.2, 2.0)
+REQUEST_GAP_SECONDS = (2.5, 4.0)
+CATEGORY_GAP_SECONDS = (1.0, 2.0)
 MAX_REQUEST_ATTEMPTS = 5
-HTTP_429_PAUSES = (10.0, 20.0, 20.0, 20.0, 20.0)
+HTTP_429_PAUSES = (10.0, 20.0, 30.0, 40.0, 60.0)
+CHROME_IMPERSONATE = ("chrome136", "chrome131", "chrome124", "chrome120")
 
 CSV_HEADERS = [
     "Product ID",
@@ -56,6 +59,12 @@ from shared_config import shared_location  # noqa: E402
 from shared_network_guard import (  # noqa: E402
     ConsecutiveNetworkFailureLimit,
     reset_failure_counter,
+)
+
+from apollo_auth import (  # noqa: E402
+    ApolloAuthError,
+    ensure_public_access_token,
+    invalidate_cached_token,
 )
 
 
@@ -87,6 +96,55 @@ GRAPHQL_QUERY = """query getAplCategoryProducts($categoryId: Int, $axdcCode: Str
 GRAPHQL_QUERY += "\n"
 
 
+def open_apollo_session() -> requests.Session:
+    for impersonate in CHROME_IMPERSONATE:
+        try:
+            return requests.Session(impersonate=impersonate)
+        except ImpersonateError:
+            continue
+    return requests.Session(impersonate="chrome120")
+
+
+def _response_unauthenticated(response: requests.Response) -> bool:
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    errors = payload.get("errors") or []
+    if not isinstance(errors, list):
+        return False
+    return any(
+        isinstance(item, dict) and (item.get("extensions") or {}).get("code") == "UNAUTHENTICATED"
+        for item in errors
+    )
+
+
+def resolve_auth(config: dict[str, Any], *, force_refresh: bool = False) -> dict[str, str]:
+    if os.environ.get("APOLLO_AUTH_TOKEN"):
+        token = os.environ["APOLLO_AUTH_TOKEN"].strip()
+        device_id = str(config.get("device_id") or config.get("x_device_id") or "").strip()
+        if not device_id:
+            device_id = ensure_public_access_token(config, config_path=CONFIG_PATH)["device_id"]
+        return {"token": token, "device_id": device_id}
+    try:
+        bundle = ensure_public_access_token(
+            config,
+            config_path=CONFIG_PATH,
+            force_refresh=force_refresh,
+        )
+    except ApolloAuthError as error:
+        raise RuntimeError(f"Could not obtain Apollo public access token: {error}") from error
+    return {"token": bundle["token"], "device_id": bundle["device_id"]}
+
+
+def refresh_auth_for_run(config: dict[str, Any]) -> dict[str, str]:
+    """Fetch or reuse a valid token before scraping."""
+    print("Resolving Apollo public access token...", flush=True)
+    auth = resolve_auth(config)
+    print(f"Apollo auth ready (device_id={auth['device_id']}).", flush=True)
+    return auth
+
+
 def load_config() -> dict[str, Any]:
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -99,15 +157,6 @@ def load_categories() -> list[dict[str, str]]:
     payload = json.loads(CATEGORIES_PATH.read_text(encoding="utf-8"))
     raw_categories = payload.get("categories", [])
     return [item for item in raw_categories if isinstance(item, dict) and item.get("slug")]
-
-
-def get_auth_token(config: dict[str, Any]) -> str:
-    token = os.environ.get("APOLLO_AUTH_TOKEN") or config.get("authorization") or config.get("auth_token")
-    if not isinstance(token, str) or not token.strip():
-        raise RuntimeError(
-            "Apollo authorization is missing. Set APOLLO_AUTH_TOKEN or add 'authorization' to config.json."
-        )
-    return token.strip()
 
 
 def get_location(config: dict[str, Any]) -> dict[str, Any]:
@@ -127,7 +176,7 @@ def get_location(config: dict[str, Any]) -> dict[str, Any]:
     return shared_location()
 
 
-def build_headers(token: str, category: dict[str, str]) -> dict[str, str]:
+def build_headers(token: str, category: dict[str, str], device_id: str) -> dict[str, str]:
     trace_id = uuid.uuid4().hex
     span_id = secrets.token_hex(8)
     return {
@@ -150,7 +199,7 @@ def build_headers(token: str, category: dict[str, str]) -> dict[str, str]:
         "Authorization": token,
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
         "X-Correlation-Id": "null",
-        "X-Device-Id": "8a7f3eb3-4717-4124-bc9a-e34a5d5cd9f8",
+        "X-Device-Id": device_id,
         "Traceparent": f"00-{trace_id}-{span_id}-00",
     }
 
@@ -159,7 +208,8 @@ def request_page(
     session: requests.Session,
     category: dict[str, str],
     location: dict[str, Any],
-    token: str,
+    auth: dict[str, str],
+    config: dict[str, Any],
     page_id: int,
     verbose: bool = False,
 ) -> dict[str, Any]:
@@ -173,23 +223,35 @@ def request_page(
         "pincode": str(location["pincode"]),
     }
     payload: dict[str, Any] | None = None
+    auth_refreshed = False
     for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
         try:
             body = {"operationName": "getAplCategoryProducts", "variables": variables, "query": GRAPHQL_QUERY}
-            headers = build_headers(token, category)
+            headers = build_headers(auth["token"], category, auth["device_id"])
             if verbose:
-                prepared = session.prepare_request(
-                    requests.Request("POST", API_URL, headers=headers, json=body)
-                )
-                print(f"\nPOST URL: {prepared.url}", flush=True)
-                safe_headers = dict(prepared.headers)
+                print(f"\nPOST URL: {API_URL}", flush=True)
+                safe_headers = dict(headers)
                 safe_headers["Authorization"] = "<redacted>"
                 print("POST headers:", json.dumps(safe_headers, indent=2), flush=True)
-                print("POST JSON payload:", prepared.body.decode("utf-8") if isinstance(prepared.body, bytes) else prepared.body, flush=True)
-                response = session.send(prepared, timeout=REQUEST_TIMEOUT)
-            else:
-                response = session.post(API_URL, headers=headers, json=body, timeout=REQUEST_TIMEOUT)
+                print("POST JSON payload:", json.dumps(body), flush=True)
+            response = session.post(API_URL, headers=headers, json=body, timeout=REQUEST_TIMEOUT)
             if response.status_code in {400, 429}:
+                if (
+                    response.status_code == 400
+                    and _response_unauthenticated(response)
+                    and not auth_refreshed
+                    and not os.environ.get("APOLLO_AUTH_TOKEN")
+                ):
+                    invalidate_cached_token()
+                    try:
+                        fresh = resolve_auth(config, force_refresh=True)
+                    except RuntimeError:
+                        fresh = None
+                    if fresh:
+                        auth.update(fresh)
+                        auth_refreshed = True
+                        print("Refreshed Apollo public access token; retrying request.", flush=True)
+                        continue
                 if attempt >= MAX_REQUEST_ATTEMPTS:
                     raise CategoryRequestAborted(
                         f"Apollo page {page_id} remained HTTP {response.status_code} after {attempt} attempts"
@@ -308,10 +370,11 @@ def scrape_category(
     session: requests.Session,
     category: dict[str, str],
     location: dict[str, Any],
-    token: str,
+    auth: dict[str, str],
+    config: dict[str, Any],
 ) -> int:
     try:
-        first = request_page(session, category, location, token, 1)
+        first = request_page(session, category, location, auth, config, 1)
     except CategoryRequestAborted as error:
         reset_failure_counter()
         print(f"Skipping {category.get('name', category['slug'])} after consecutive request failures: {error}", flush=True)
@@ -326,7 +389,7 @@ def scrape_category(
         else:
             time.sleep(random.uniform(*REQUEST_GAP_SECONDS))
             try:
-                payload = request_page(session, category, location, token, page_id)
+                payload = request_page(session, category, location, auth, config, page_id)
             except CategoryRequestAborted as error:
                 reset_failure_counter()
                 print(
@@ -342,13 +405,15 @@ def scrape_category(
         accepted = 0
         below_threshold = 0
         rows: list[dict[str, str]] = []
+        stop_category = False
         for product in products:
             if not isinstance(product, dict):
                 continue
             discount = product_discount(product)
             if discount is None or discount < DISCOUNT_THRESHOLD:
                 below_threshold += 1
-                continue
+                stop_category = True
+                break
             row = product_to_row(product)
             key = row["Product ID"] or row["SKU"] or row["Product URL"]
             if not key or key in seen:
@@ -358,16 +423,28 @@ def scrape_category(
             accepted += 1
         append_rows(rows)
         category_rows += accepted
+        name = category.get("name", category["slug"])
         print(
-            f"{category.get('name', category['slug'])} | page {page_id}/{page_count} | "
-            f"products={len(products)} | >=50%={accepted} | below threshold={below_threshold}",
+            f"{name} | page {page_id}/{page_count} | "
+            f"products={len(products)} | >={DISCOUNT_THRESHOLD:.0f}%={accepted} | below threshold={below_threshold}",
             flush=True,
         )
+        if not products:
+            print(f"{name}: empty product list on page {page_id}; stopping category.", flush=True)
+            break
+        if stop_category or accepted == 0:
+            print(
+                f"{name}: discounts fell below {DISCOUNT_THRESHOLD:.0f}% "
+                f"(sorted discount-DESC) → skipping remaining pages.",
+                flush=True,
+            )
+            break
     return category_rows
 
 
 def run_sample_payload_test(verbose: bool = False) -> int:
-    token = get_auth_token(load_config())
+    config = load_config()
+    auth = resolve_auth(config)
     category = {
         "name": "Baby Care payload test",
         "slug": "baby-care",
@@ -379,9 +456,9 @@ def run_sample_payload_test(verbose: bool = False) -> int:
         "lng": 73.10226382004917,
         "pincode": "421201",
     }
-    with requests.Session() as session:
+    with open_apollo_session() as session:
         try:
-            first = request_page(session, category, location, token, 1, verbose=verbose)
+            first = request_page(session, category, location, auth, config, 1, verbose=verbose)
         except CategoryRequestAborted as error:
             print(f"Sample payload test stopped at page 1: {error}", flush=True)
             return 2
@@ -396,7 +473,7 @@ def run_sample_payload_test(verbose: bool = False) -> int:
         for page_id in range(2, page_count + 1):
             time.sleep(random.uniform(*REQUEST_GAP_SECONDS))
             try:
-                result = request_page(session, category, location, token, page_id, verbose=verbose)
+                result = request_page(session, category, location, auth, config, page_id, verbose=verbose)
             except CategoryRequestAborted as error:
                 print(f"Sample payload test stopped at page {page_id}: {error}", flush=True)
                 return 2
@@ -433,7 +510,7 @@ def main() -> int:
     if threshold is None:
         threshold = DISCOUNT_THRESHOLD
     DISCOUNT_THRESHOLD = threshold
-    token = get_auth_token(config)
+    auth = refresh_auth_for_run(config)
     location = get_location(config)
     if not all(location.get(key) not in (None, "") for key in ("lat", "lon", "pincode")):
         raise RuntimeError("Shared location must provide lat, lon, and pincode for Apollo Pharmacy.")
@@ -444,11 +521,13 @@ def main() -> int:
 
     initialize_output()
     total_rows = 0
-    with requests.Session() as session:
+    with open_apollo_session() as session:
         for index, category in enumerate(categories, start=1):
+            if index > 1:
+                time.sleep(random.uniform(*CATEGORY_GAP_SECONDS))
             name = str(category.get("name") or category["slug"])
             print(f"\n[{index}/{len(categories)}] Scraping {name} ({category['slug']})", flush=True)
-            rows_written = scrape_category(session, category, location, token)
+            rows_written = scrape_category(session, category, location, auth, config)
             total_rows += rows_written
             print(f"{name}: qualifying products={rows_written}", flush=True)
 

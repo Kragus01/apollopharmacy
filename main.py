@@ -49,6 +49,23 @@ def scraper_env() -> dict[str, str]:
     return env
 
 
+def refresh_apollo_auth() -> None:
+    """Refresh JWT in-process so main does not depend on a subprocess-only file."""
+    print("\nRefreshing Apollo auth token ...", flush=True)
+    sys.path.insert(0, str(PROJECT_DIR))
+    try:
+        from refresh_auth_token import main as refresh_main  # noqa: WPS433
+    except ImportError:
+        from product_scraper import load_config, refresh_auth_for_run  # noqa: WPS433
+
+        refresh_auth_for_run(load_config())
+        print("Apollo auth token refresh completed successfully.", flush=True)
+        return
+    if refresh_main() != 0:
+        raise SystemExit("Apollo token refresh failed")
+    print("Apollo auth token refresh completed successfully.", flush=True)
+
+
 def run_step(script_name: str) -> None:
     print(f"\nRunning {script_name} ...", flush=True)
     result = subprocess.run(
@@ -67,6 +84,7 @@ def main() -> int:
     print("Starting Apollo Pharmacy category extraction...\n", flush=True)
     cleanup()
     run_step("categories.py")
+    refresh_apollo_auth()
     run_step("product_scraper.py")
     print("\nApollo Pharmacy extraction completed.", flush=True)
     return 0
