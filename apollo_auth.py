@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from curl_cffi import requests
-from curl_cffi.requests.exceptions import ImpersonateError
+from curl_cffi.requests.exceptions import ImpersonateError, RequestException
 
 ACCESS_TOKEN_URL = "https://apigateway.apollo247.in/auth-service/accessToken"
 AUTH_IMPERSONATE = ("chrome124", "chrome131", "chrome136", "chrome120")
@@ -101,7 +101,7 @@ def fetch_public_access_token(*, device_id: str | None = None) -> dict[str, Any]
         except ImpersonateError as error:
             last_error = error
             continue
-        except requests.RequestException as error:
+        except RequestException as error:
             last_error = error
             continue
         if response.status_code == 429:
@@ -141,10 +141,14 @@ def _cache_from_config(config: dict[str, Any]) -> dict[str, Any] | None:
     if expires_at is None:
         jwt_exp = _decode_jwt_exp(token.strip())
         expires_at = jwt_exp if jwt_exp is not None else time.time() + 3600.0
+    effective_expires = float(expires_at)
+    jwt_exp = _decode_jwt_exp(token.strip())
+    if jwt_exp is not None:
+        effective_expires = min(effective_expires, jwt_exp)
     return {
         "token": token.strip(),
         "device_id": str(device_id).strip(),
-        "expires_at": float(expires_at),
+        "expires_at": effective_expires,
     }
 
 
@@ -156,9 +160,11 @@ def ensure_public_access_token(
 ) -> dict[str, Any]:
     global _cached
     path = config_path or _CONFIG_PATH
-    config = config if config is not None else load_config_file(path)
+    config = load_config_file(path) if config is None else config
 
     if not force_refresh and _token_is_valid(_cached):
+        remaining = int(float(_cached["expires_at"]) - time.time())  # type: ignore[index]
+        print(f"Apollo auth: reusing in-memory token (about {max(0, remaining // 60)} min left).", flush=True)
         return _cached  # type: ignore[return-value]
 
     if not force_refresh:
@@ -171,16 +177,28 @@ def ensure_public_access_token(
                 except ApolloAuthError:
                     pass
             _cached = file_cache
+            remaining = int(float(file_cache["expires_at"]) - time.time())  # type: ignore[index]
+            print(
+                f"Apollo auth: reusing config token (about {max(0, remaining // 60)} min left); "
+                "run refresh_auth_token.py to force a new JWT.",
+                flush=True,
+            )
             return _cached  # type: ignore[return-value]
 
     hint = config.get("device_id") or config.get("x_device_id")
     device_hint = hint.strip() if isinstance(hint, str) and hint.strip() else None
+    print("Apollo auth: fetching new public access token...", flush=True)
     fresh = fetch_public_access_token(device_id=device_hint)
     _cached = fresh
     config["authorization"] = fresh["token"]
     config["device_id"] = fresh["device_id"]
     config["token_expires_at"] = fresh["expires_at"]
     save_config_file(config, path)
+    print(
+        f"Apollo auth: saved new token to {path.name} "
+        f"(device_id={fresh['device_id']}, ttl_minutes={fresh.get('ttl_minutes')}).",
+        flush=True,
+    )
     return fresh
 
 

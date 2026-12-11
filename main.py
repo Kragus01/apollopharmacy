@@ -37,7 +37,7 @@ def cleanup() -> None:
     print("Created fresh extracted_content folder")
 
 
-def scraper_env() -> dict[str, str]:
+def scraper_env(*, auth_refreshed: bool = False) -> dict[str, str]:
     env = os.environ.copy()
     existing_pythonpath = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (
@@ -46,6 +46,8 @@ def scraper_env() -> dict[str, str]:
         else str(COMMON_DIR)
     )
     env["SCRAPER_NETWORK_GUARD"] = "1"
+    if auth_refreshed:
+        env["APOLLO_AUTH_ALREADY_REFRESHED"] = "1"
     return env
 
 
@@ -58,20 +60,21 @@ def refresh_apollo_auth() -> None:
     except ImportError:
         from product_scraper import load_config, refresh_auth_for_run  # noqa: WPS433
 
-        refresh_auth_for_run(load_config())
+        refresh_auth_for_run(load_config(), force_refresh=True)
         print("Apollo auth token refresh completed successfully.", flush=True)
         return
-    if refresh_main() != 0:
+    code = refresh_main()
+    if code != 0:
         raise SystemExit("Apollo token refresh failed")
     print("Apollo auth token refresh completed successfully.", flush=True)
 
 
-def run_step(script_name: str) -> None:
+def run_step(script_name: str, *, auth_refreshed: bool = False) -> None:
     print(f"\nRunning {script_name} ...", flush=True)
     result = subprocess.run(
         [sys.executable, script_name],
         cwd=PROJECT_DIR,
-        env=scraper_env(),
+        env=scraper_env(auth_refreshed=auth_refreshed),
     )
     if result.returncode != 0:
         raise SystemExit(f"{script_name} failed with exit code {result.returncode}")
@@ -85,7 +88,7 @@ def main() -> int:
     cleanup()
     run_step("categories.py")
     refresh_apollo_auth()
-    run_step("product_scraper.py")
+    run_step("product_scraper.py", auth_refreshed=True)
     print("\nApollo Pharmacy extraction completed.", flush=True)
     return 0
 

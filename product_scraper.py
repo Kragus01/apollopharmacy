@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from curl_cffi import requests
-from curl_cffi.requests.exceptions import ImpersonateError
+from curl_cffi.const import CurlHttpVersion
+from curl_cffi.requests.exceptions import ImpersonateError, RequestException
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ REQUEST_GAP_SECONDS = (2.5, 4.0)
 CATEGORY_GAP_SECONDS = (1.0, 2.0)
 MAX_REQUEST_ATTEMPTS = 5
 HTTP_429_PAUSES = (10.0, 20.0, 30.0, 40.0, 60.0)
+NETWORK_RETRY_PAUSE_SECONDS = float(os.environ.get("SCRAPER_NETWORK_UNAVAILABLE_PAUSE", "30"))
 CHROME_IMPERSONATE = ("chrome136", "chrome131", "chrome124", "chrome120")
 
 CSV_HEADERS = [
@@ -105,6 +107,11 @@ def open_apollo_session() -> requests.Session:
     return requests.Session(impersonate="chrome120")
 
 
+def apollo_post(session: requests.Session, **kwargs: Any) -> requests.Response:
+    """POST via HTTP/1.1 to avoid long-run HTTP/2 stream reset errors (curl 92)."""
+    return session.post(http_version=CurlHttpVersion.V1_1, **kwargs)
+
+
 def _response_unauthenticated(response: requests.Response) -> bool:
     try:
         payload = response.json()
@@ -117,6 +124,26 @@ def _response_unauthenticated(response: requests.Response) -> bool:
         isinstance(item, dict) and (item.get("extensions") or {}).get("code") == "UNAUTHENTICATED"
         for item in errors
     )
+
+
+def _try_force_refresh_auth(
+    auth: dict[str, str],
+    config: dict[str, Any],
+    *,
+    auth_refreshed: bool,
+    reason: str,
+) -> bool:
+    if auth_refreshed or os.environ.get("APOLLO_AUTH_TOKEN"):
+        return False
+    invalidate_cached_token()
+    try:
+        fresh = resolve_auth(config, force_refresh=True)
+    except RuntimeError as error:
+        print(f"Apollo token refresh failed ({reason}): {error}", flush=True)
+        return False
+    auth.update(fresh)
+    print(f"Refreshed Apollo token after {reason}; retrying immediately.", flush=True)
+    return True
 
 
 def resolve_auth(config: dict[str, Any], *, force_refresh: bool = False) -> dict[str, str]:
@@ -137,10 +164,9 @@ def resolve_auth(config: dict[str, Any], *, force_refresh: bool = False) -> dict
     return {"token": bundle["token"], "device_id": bundle["device_id"]}
 
 
-def refresh_auth_for_run(config: dict[str, Any]) -> dict[str, str]:
+def refresh_auth_for_run(config: dict[str, Any], *, force_refresh: bool = False) -> dict[str, str]:
     """Fetch or reuse a valid token before scraping."""
-    print("Resolving Apollo public access token...", flush=True)
-    auth = resolve_auth(config)
+    auth = resolve_auth(config, force_refresh=force_refresh)
     print(f"Apollo auth ready (device_id={auth['device_id']}).", flush=True)
     return auth
 
@@ -234,24 +260,31 @@ def request_page(
                 safe_headers["Authorization"] = "<redacted>"
                 print("POST headers:", json.dumps(safe_headers, indent=2), flush=True)
                 print("POST JSON payload:", json.dumps(body), flush=True)
-            response = session.post(API_URL, headers=headers, json=body, timeout=REQUEST_TIMEOUT)
+            response = apollo_post(
+                session,
+                API_URL,
+                headers=headers,
+                json=body,
+                timeout=REQUEST_TIMEOUT,
+            )
             if response.status_code in {400, 429}:
-                if (
-                    response.status_code == 400
-                    and _response_unauthenticated(response)
-                    and not auth_refreshed
-                    and not os.environ.get("APOLLO_AUTH_TOKEN")
-                ):
-                    invalidate_cached_token()
-                    try:
-                        fresh = resolve_auth(config, force_refresh=True)
-                    except RuntimeError:
-                        fresh = None
-                    if fresh:
-                        auth.update(fresh)
+                if response.status_code == 400 and _response_unauthenticated(response):
+                    if _try_force_refresh_auth(
+                        auth,
+                        config,
+                        auth_refreshed=auth_refreshed,
+                        reason="HTTP 400 UNAUTHENTICATED",
+                    ):
                         auth_refreshed = True
-                        print("Refreshed Apollo public access token; retrying request.", flush=True)
                         continue
+                elif response.status_code == 429 and _try_force_refresh_auth(
+                    auth,
+                    config,
+                    auth_refreshed=auth_refreshed,
+                    reason="HTTP 429",
+                ):
+                    auth_refreshed = True
+                    continue
                 if attempt >= MAX_REQUEST_ATTEMPTS:
                     raise CategoryRequestAborted(
                         f"Apollo page {page_id} remained HTTP {response.status_code} after {attempt} attempts"
@@ -275,15 +308,30 @@ def request_page(
             raise
         except ConsecutiveNetworkFailureLimit as error:
             raise CategoryRequestAborted(str(error)) from error
-        except requests.RequestException as error:
+        except RequestException as error:
             status = error.response.status_code if error.response is not None else None
             if attempt >= MAX_REQUEST_ATTEMPTS:
-                raise
+                raise CategoryRequestAborted(
+                    f"Apollo page {page_id} network failure after {attempt} attempts: {error}"
+                ) from error
+            if _try_force_refresh_auth(
+                auth,
+                config,
+                auth_refreshed=auth_refreshed,
+                reason=f"network error ({type(error).__name__})",
+            ):
+                auth_refreshed = True
+                continue
+            pause = HTTP_429_PAUSES[min(attempt - 1, len(HTTP_429_PAUSES) - 1)]
+            pause = max(pause, NETWORK_RETRY_PAUSE_SECONDS)
             print(
                 f"HTTP/network failure for {category.get('name', category['slug'])} page {page_id} "
-                f"(attempt {attempt}/{MAX_REQUEST_ATTEMPTS}, status={status}); retrying after shared wait.",
+                f"(attempt {attempt}/{MAX_REQUEST_ATTEMPTS}, status={status}); "
+                f"waiting {pause:.0f}s before retry.",
                 flush=True,
             )
+            time.sleep(pause)
+            continue
         except ValueError:
             raise
     if payload is None:
@@ -510,7 +558,8 @@ def main() -> int:
     if threshold is None:
         threshold = DISCOUNT_THRESHOLD
     DISCOUNT_THRESHOLD = threshold
-    auth = refresh_auth_for_run(config)
+    force_auth = os.environ.get("APOLLO_AUTH_ALREADY_REFRESHED") != "1"
+    auth = refresh_auth_for_run(config, force_refresh=force_auth)
     location = get_location(config)
     if not all(location.get(key) not in (None, "") for key in ("lat", "lon", "pincode")):
         raise RuntimeError("Shared location must provide lat, lon, and pincode for Apollo Pharmacy.")
