@@ -6,10 +6,9 @@ import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-
-from curl_cffi import requests
-from curl_cffi.requests.exceptions import ImpersonateError
+from urllib.request import Request, urlopen
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -25,16 +24,25 @@ OUTPUT_DIR = BASE_DIR / "extracted_content"
 OUTPUT_FILE = OUTPUT_DIR / "categories.json"
 REQUEST_TIMEOUT = 30
 SITEMAP_NAMESPACE = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
-CHROME_IMPERSONATE = ("chrome136", "chrome131", "chrome124", "chrome120")
+SITEMAP_HEADERS = {
+    "Accept": "application/xml,text/xml,*/*;q=0.9",
+    "Referer": "https://www.apollopharmacy.in/",
+    "User-Agent": (
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    ),
+}
 
 
-def open_session() -> requests.Session:
-    for impersonate in CHROME_IMPERSONATE:
-        try:
-            return requests.Session(impersonate=impersonate)
-        except ImpersonateError:
-            continue
-    return requests.Session(impersonate="chrome120")
+def fetch_sitemap(url: str, *, timeout: int = REQUEST_TIMEOUT) -> bytes:
+    request = Request(url, headers=SITEMAP_HEADERS, method="GET")
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except HTTPError as error:
+        raise RuntimeError(f"Sitemap HTTP {error.code}: {error.reason}") from error
+    except URLError as error:
+        raise RuntimeError(f"Sitemap fetch failed: {error.reason}") from error
 
 
 def extract_categories(xml_content: bytes) -> list[dict[str, str]]:
@@ -87,19 +95,7 @@ def save_categories(categories: list[dict[str, str]]) -> None:
 
 
 def main() -> int:
-    headers = {
-        "Accept": "application/xml,text/xml,*/*;q=0.9",
-        "Referer": "https://www.apollopharmacy.in/",
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        ),
-    }
-    with open_session() as session:
-        response = session.get(SITEMAP_URL, headers=headers, timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()
-
-    categories = extract_categories(response.content)
+    categories = extract_categories(fetch_sitemap(SITEMAP_URL))
     if not categories:
         raise RuntimeError("The sitemap response did not contain any Apollo Pharmacy category URLs.")
 

@@ -1,2 +1,3 @@
+# Product API + auth (Chrome TLS); categories.py uses stdlib urllib only.
 curl-cffi>=0.7.0
 pandas>=2.0.0
