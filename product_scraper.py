@@ -107,9 +107,9 @@ def open_apollo_session() -> requests.Session:
     return requests.Session(impersonate="chrome120")
 
 
-def apollo_post(session: requests.Session, **kwargs: Any) -> requests.Response:
+def apollo_post(session: requests.Session, url: str, **kwargs: Any) -> requests.Response:
     """POST via HTTP/1.1 to avoid long-run HTTP/2 stream reset errors (curl 92)."""
-    return session.post(http_version=CurlHttpVersion.V1_1, **kwargs)
+    return session.post(url, http_version=CurlHttpVersion.V1_1, **kwargs)
 
 
 def _response_unauthenticated(response: requests.Response) -> bool:
