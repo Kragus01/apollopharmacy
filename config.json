@@ -5,7 +5,18 @@
     "lon": 73.10226382004917,
     "pincode": "421201"
   },
-  "authorization": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzY29wZSI6WyJwdWJsaWM6cmVhZCJdLCJqYTQiOiJ0MTNkMTUxNWgyXzhkYWFmNjE1Mjc3MV9mMzdlNzViMTBiY2MiLCJ0eXBlIjoiUFVCTElDX0FDQ0VTU19UT0tFTiIsImp0aSI6IkFQMjQ3NmIxYmNiODk1ZTdhMDA1Y2JmNTk4MGIwQWt4IiwiaXNzIjoiYXBvbGxvMjQ3LWF1dGgtc2VydmljZSIsImlhdCI6MTc5Njk4MzY4OSwiZXhwIjoxNzk3MDI2ODg5LCJhdWQiOiJodHRwczovL3d3dy5hcG9sbG9waGFybWFjeS5pbiIsInN1YiI6IjgzNTQxMGRkLTJkZGEtNDIzMy04YTQ2LTNkMTdhZGVjYjdlNSJ9.WisiiIaYOh0rjp6O8oX-1BEcyMqquwxpgj6_4c7MeOm2A1nNXIVDY8_H6O2eMCPABGMuYSbSEJvsXQAtZ4g659IrFH-qFRjOzbCHwl_rIXIgXze6m5jjND5lnwPZzoa7HrSQBq2cw4fZ11rMhjCU2e7JS_uG-Uqlah9Zc2qzdWZFufYNrfP_suRUnBtEVvHh4JiyMIUvO5xAk3QiNHQCo7czJDJn4HynB4aADXz9Yn3LmFbprye38ItTZ_5KEyuekM1BTNwdUe9FsAxW2lImmXB9rn-Lmq10RJlsHDWlIt3685KP062yqxiDFJvI7KFzfOpxqwCoE5I1EqXLvbO3Vw",
+  "authorization": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzY29wZSI6WyJwdWJsaWM6cmVhZCJdLCJqYTQiOiJ0MTNkMTUxNWgyXzhkYWFmNjE1Mjc3MV9mMzdlNzViMTBiY2MiLCJ0eXBlIjoiUFVCTElDX0FDQ0VTU19UT0tFTiIsImp0aSI6IkFQMjQ3NmIxYmNlNGM5Y2E2YTQ0ZTU1NGExNTcwbHRNIiwiaXNzIjoiYXBvbGxvMjQ3LWF1dGgtc2VydmljZSIsImlhdCI6MTc5Njk4NDM5NiwiZXhwIjoxNzk3MDI3NTk2LCJhdWQiOiJodHRwczovL3d3dy5hcG9sbG9waGFybWFjeS5pbiIsInN1YiI6IjgzNTQxMGRkLTJkZGEtNDIzMy04YTQ2LTNkMTdhZGVjYjdlNSJ9.Z3w7RfP6wO_mBrSxDmJgdty5TKPf7BCHdKHtKCO-bUg085mCigAMWgH1NW29CLfByKjOijTwErOa7VNlKGx0PM4ZnaxmB_X7n_uZ_x8clHxuyv6oW2nVFBf-aOhy9nN-bvWew8_RqkbQPCs-sgmaSfqi5kZ8U4-PoS5702IL_9Ja2Bvz6MS3SEA_mj4ydAuujSJu5IX5Wj851JgsYPH-Mv6nb_VSRieY0LbLSBCAGjtWLS2yidT10qaloLNt3qWuL69BBnpT0SHoU-Ij6VzHUJ8mjYVnCm-220DWZS9xXDI8oAjMARXpYjOpR-XGvmtfn60lIeUM5m_BICYlSKFE2w",
   "device_id": "835410dd-2dda-4233-8a46-3d17adecb7e5",
-  "token_expires_at": 1797026889.0778878
+  "token_expires_at": 1797027596.4765599,
+  "apollopharmacy_alerts": {
+    "enabled": true,
+    "default_threshold": 70,
+    "minimum_threshold": 70,
+    "exclude_subcategories": [],
+    "custom_thresholds": {
+      "snack": 75,
+      "chip": 75,
+      "chocolate": 70
+    }
+  }
 }

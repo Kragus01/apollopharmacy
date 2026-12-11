@@ -21,6 +21,7 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = "apollopharmacy"
 ALERT_DEFAULT_THRESHOLD = 70
 CONFIG_PATH = "config.json"
+ALERTS_EXAMPLE_PATH = "config.alerts.example.json"
 CSV_PATH = os.path.join("extracted_content", "apollopharmacy_products.csv")
 
 HEADER_ALIASES = {
@@ -36,9 +37,25 @@ HEADER_ALIASES = {
 
 def load_config() -> dict:
     if not os.path.exists(CONFIG_PATH):
-        return {}
-    with open(CONFIG_PATH, "r", encoding="utf-8") as file:
-        return json.load(file)
+        config: dict = {}
+    else:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as file:
+            loaded = json.load(file)
+        config = loaded if isinstance(loaded, dict) else {}
+
+    if not os.path.exists(ALERTS_EXAMPLE_PATH):
+        return config
+
+    with open(ALERTS_EXAMPLE_PATH, "r", encoding="utf-8") as file:
+        example = json.load(file)
+    example_alerts = example.get("apollopharmacy_alerts") if isinstance(example, dict) else None
+    if not isinstance(example_alerts, dict):
+        return config
+
+    current_alerts = config.get("apollopharmacy_alerts")
+    if not isinstance(current_alerts, dict) or not current_alerts.get("enabled"):
+        config["apollopharmacy_alerts"] = example_alerts
+    return config
 
 
 def get_threshold(name: str, custom: dict, default: int) -> int:
